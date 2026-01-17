@@ -20,7 +20,7 @@ class Configuration: ObservableObject, @unchecked Sendable {
     private func save<T>(_ value: T, for key: String) {
         UserDefaults.standard.set(value, forKey: key)
         #if DEBUG
-        logToDisk("Saved setting '\(key)' = \(value)")
+        Task { await FileLogger.shared.log("Saved setting '\(key)' = \(value)") }
         #endif
     }
 }
@@ -53,7 +53,7 @@ struct ActionExecutor {
     private static func postCustomKeyEvent(keyCode: CGKeyCode, modifiers: CGEventFlags) {
         let source = CGEventSource(stateID: .hidSystemState); let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true); keyDown?.flags = modifiers; keyDown?.setIntegerValueField(.eventSourceUserData, value: iQuickEventTag); let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false); keyUp?.flags = modifiers; keyUp?.setIntegerValueField(.eventSourceUserData, value: iQuickEventTag); keyDown?.post(tap: .cgSessionEventTap); keyUp?.post(tap: .cgSessionEventTap)
         #if DEBUG
-        logToDisk("Executed custom key press, code: \(keyCode), modifiers: \(modifiers.rawValue)")
+        Task { await FileLogger.shared.log("Executed custom key press, code: \(keyCode), modifiers: \(modifiers.rawValue)") }
         #endif
     }
 
@@ -63,7 +63,7 @@ struct ActionExecutor {
         guard let amplifiedEvent = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(originalDelta * multiplier), wheel2: 0, wheel3: 0) else { return Unmanaged.passUnretained(event) }
         amplifiedEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: event.getIntegerValueField(.scrollWheelEventIsContinuous)); amplifiedEvent.flags = event.flags; amplifiedEvent.setIntegerValueField(.eventSourceUserData, value: iQuickEventTag); amplifiedEvent.post(tap: .cgSessionEventTap)
         #if DEBUG
-        logToDisk("Amplified scroll by \(multiplier)x")
+        Task { await FileLogger.shared.log("Amplified scroll by \(multiplier)x") }
         #endif
         return nil
     }
@@ -94,7 +94,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
     
     if currentRegion != .none {
         #if DEBUG
-        logToDisk("Scroll detected in region: \(currentRegion)")
+        Task { await FileLogger.shared.log("Scroll detected in region: \(currentRegion)") }
         #endif
 
         switch currentRegion {
@@ -122,7 +122,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
     var body: some Scene { WindowGroup { ContentView().environmentObject(appDelegate.config) }.windowStyle(.hiddenTitleBar) }
 }
 @MainActor class AppDelegate: NSObject, NSApplicationDelegate {
-    nonisolated(unsafe) let config = Configuration()
+    let config = Configuration()
     @Published var hasAccessibilityPermission = false
     private var eventTap: CFMachPort?
     static private(set) var instance: AppDelegate!; var statusItem: NSStatusItem!; var window: NSWindow?
@@ -130,7 +130,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
     private var volumeHUDTimer: Timer?
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        setupFileLogger()
+        Task { await FileLogger.shared.setup() }
         #endif
         AppDelegate.instance = self; NSApp.setActivationPolicy(.accessory); self.window = NSApp.windows.first; self.window?.close(); statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength); if let button = statusItem.button { button.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "iQuick App Icon") }; let menu = NSMenu(); menu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ","); menu.addItem(NSMenuItem.separator()); let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: ""); launchAtLoginItem.state = isLaunchAtLoginEnabled() ? .on : .off; menu.addItem(launchAtLoginItem); menu.addItem(NSMenuItem.separator()); menu.addItem(withTitle: "Quit iQuick", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); statusItem.menu = menu; setupAndCheckPermissions()
     }
@@ -206,7 +206,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
         if hasPermission {
             if eventTap == nil {
                 #if DEBUG
-                logToDisk("Permissions granted. Setting up event tap.")
+                Task { await FileLogger.shared.log("Permissions granted. Setting up event tap.") }
                 #endif
                 setupEventTap()
             }
@@ -215,7 +215,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
                 CGEvent.tapEnable(tap: tap, enable: false)
                 eventTap = nil
                 #if DEBUG
-                logToDisk("Permissions revoked. Event tap disabled.")
+                Task { await FileLogger.shared.log("Permissions revoked. Event tap disabled.") }
                 #endif
             }
         }
@@ -226,7 +226,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
         let eventMask = (1 << CGEventType.scrollWheel.rawValue)
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: CGEventMask(eventMask), callback: eventTapCallback, userInfo: selfPtr) else {
             #if DEBUG
-            logToDisk("Failed to create event tap")
+            Task { await FileLogger.shared.log("Failed to create event tap") }
             #endif
             return
         }
@@ -235,7 +235,7 @@ func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
         CGEvent.tapEnable(tap: tap, enable: true)
         self.eventTap = tap
         #if DEBUG
-        logToDisk("Event tap created and enabled for scroll wheel.")
+        Task { await FileLogger.shared.log("Event tap created and enabled for scroll wheel.") }
         #endif
     }
     @objc func openSettings() { setupAndCheckPermissions(); if let window = self.window { window.styleMask = [.titled, .closable]; window.setContentSize(NSSize(width: 420, height: 400)); window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) } }
@@ -476,19 +476,54 @@ struct SettingSection<Content: View>: View {
 }
 
 // MARK: - Helper code
-let appSupportDirectory = try! FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-let logsDirectory = appSupportDirectory.appendingPathComponent("iQuick").appendingPathComponent("Logs")
-let logFilePath = logsDirectory.appendingPathComponent("iQuickDebug.log")
-private nonisolated(unsafe) var logFileHandle: FileHandle?; private nonisolated(unsafe) let logQueue = DispatchQueue(label: "com.iquick.logQueue")
-func setupFileLogger() { logQueue.sync { do { if !FileManager.default.fileExists(atPath: logsDirectory.path) { try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true, attributes: nil) }; if !FileManager.default.fileExists(atPath: logFilePath.path) { FileManager.default.createFile(atPath: logFilePath.path, contents: nil, attributes: nil) }; logFileHandle = try FileHandle(forWritingTo: logFilePath); logFileHandle?.seekToEndOfFile(); logToDisk("--- iQuick Session Started: \(Date()) ---") } catch { print("Error setting up file logger: \(error)") } } }
-func logToDisk(_ message: String) { logQueue.async { let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium); let logMessage = "[\(timestamp)] \(message)\n"; if let data = logMessage.data(using: .utf8) { logFileHandle?.write(data); logFileHandle?.synchronizeFile() } else { print("Error: Could not convert log message to data: \(message)") } } }
+actor FileLogger {
+    static let shared = FileLogger()
+
+    private var logFileHandle: FileHandle?
+    private let logsDirectory: URL
+    private let logFilePath: URL
+
+    private init() {
+        let appSupportDirectory = try! FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        self.logsDirectory = appSupportDirectory.appendingPathComponent("iQuick").appendingPathComponent("Logs")
+        self.logFilePath = logsDirectory.appendingPathComponent("iQuickDebug.log")
+    }
+
+    func setup() {
+        do {
+            if !FileManager.default.fileExists(atPath: logsDirectory.path) {
+                try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true, attributes: nil)
+            }
+            if !FileManager.default.fileExists(atPath: logFilePath.path) {
+                FileManager.default.createFile(atPath: logFilePath.path, contents: nil, attributes: nil)
+            }
+            self.logFileHandle = try FileHandle(forWritingTo: logFilePath)
+            self.logFileHandle?.seekToEndOfFile()
+            log("--- iQuick Session Started: \(Date()) ---")
+        } catch {
+            print("Error setting up file logger: \(error)")
+        }
+    }
+
+    func log(_ message: String) {
+        let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)
+        let logMessage = "[\(timestamp)] \(message)\n"
+        if let data = logMessage.data(using: .utf8) {
+            logFileHandle?.write(data)
+            logFileHandle?.synchronizeFile()
+        } else {
+            print("Error: Could not convert log message to data: \(message)")
+        }
+    }
+}
+
 enum SystemVolume {
     static func increase(by increment: Float) { if let current = get() { let newVolume = min(1.0, current + increment); set(newVolume); showVolumeOSD(volume: newVolume) } }
     static func decrease(by decrement: Float) { if let current = get() { let newVolume = max(0.0, current - decrement); set(newVolume); showVolumeOSD(volume: newVolume) } }
     static func set(_ volume: Float) {
         guard (0...1).contains(volume) else {
             #if DEBUG
-            logToDisk("⚠️ Volume value must be between 0.0 and 1.0")
+            Task { await FileLogger.shared.log("⚠️ Volume value must be between 0.0 and 1.0") }
             #endif
             return
         }
@@ -499,11 +534,11 @@ enum SystemVolume {
         let status = AudioObjectSetPropertyData(deviceID, &propertyAddress, 0, nil, size, &newVolume)
         if status != noErr {
             #if DEBUG
-            logToDisk("❌ Failed to set volume, error code: \(status)")
+            Task { await FileLogger.shared.log("❌ Failed to set volume, error code: \(status)") }
             #endif
         } else {
             #if DEBUG
-            logToDisk("✅ Set volume to \(volume)")
+            Task { await FileLogger.shared.log("✅ Set volume to \(volume)") }
             #endif
         }
     }

@@ -1,39 +1,51 @@
 #!/bin/bash
-# 创建 macOS app bundle
-
 set -e
 
-APP_NAME="iQuick"
-APP_PATH="${APP_NAME}.app"
-CONTENTS_PATH="${APP_PATH}/Contents"
-MACOS_PATH="${CONTENTS_PATH}/MacOS"
-RESOURCES_PATH="${CONTENTS_PATH}/Resources"
-
-# 清理旧的 app
-rm -rf "${APP_PATH}"
-
-# 创建目录结构
-mkdir -p "${MACOS_PATH}"
-mkdir -p "${RESOURCES_PATH}"
-
-# 复制可执行文件
-cp .build/release/${APP_NAME} "${MACOS_PATH}/"
-
-# 复制图标（如果存在）
-if [ -f "${APP_NAME}.icns" ]; then
-    cp "${APP_NAME}.icns" "${RESOURCES_PATH}/AppIcon.icns"
+# Determine build configuration
+# Defaults to 'release' if no argument is provided. Use 'debug' for a debug build.
+CONFIG=${1:-release}
+if [ "$CONFIG" != "release" ] && [ "$CONFIG" != "debug" ]; then
+    echo "Invalid configuration: $CONFIG. Use 'release' or 'debug'."
+    exit 1
 fi
 
-# 创建 Info.plist
-cat > "${CONTENTS_PATH}/Info.plist" << 'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
+APP_NAME="iQuick"
+ARCH=$(uname -m)
+BUILD_PATH=".build/$ARCH-apple-macosx/$CONFIG"
+
+# Announce build type
+echo "Building $APP_NAME for $CONFIG on $ARCH..."
+
+# Build the Swift package
+swift build -c $CONFIG --arch $ARCH
+
+# Check if the .app bundle already exists and remove it to ensure a clean copy
+if [ -d "$APP_NAME.app" ]; then
+    echo "Removing existing $APP_NAME.app bundle."
+    rm -rf "$APP_NAME.app"
+fi
+
+# Create the .app directory structure
+echo "Creating .app structure..."
+mkdir -p "$APP_NAME.app/Contents/MacOS"
+mkdir -p "$APP_NAME.app/Contents/Resources"
+
+# Copy the executable to the .app bundle
+echo "Copying executable..."
+cp "$BUILD_PATH/$APP_NAME" "$APP_NAME.app/Contents/MacOS/"
+
+# Create and add the Info.plist
+echo "Creating Info.plist..."
+echo '<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
     <string>iQuick</string>
+    <key>CFBundleIconFile</key>
+    <string>iQuick.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>com.iquick.app</string>
+    <string>com.yourcompany.iQuick</string>
     <key>CFBundleName</key>
     <string>iQuick</string>
     <key>CFBundlePackageType</key>
@@ -42,17 +54,13 @@ cat > "${CONTENTS_PATH}/Info.plist" << 'EOF'
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
     <key>LSUIElement</key>
     <true/>
-    <key>NSSupportsAutomaticTermination</key>
-    <true/>
-    <key>NSSupportsSuddenTermination</key>
-    <true/>
 </dict>
-</plist>
-EOF
+</plist>' > "$APP_NAME.app/Contents/Info.plist"
 
-echo "✓ App bundle 创建完成: ${APP_PATH}"
-echo "  可以双击运行或使用 open ${APP_PATH}"
+# Copy the icon file
+echo "Copying icon..."
+cp "iQuick.icns" "$APP_NAME.app/Contents/Resources/"
+
+echo "$APP_NAME.app built successfully for $CONFIG."
