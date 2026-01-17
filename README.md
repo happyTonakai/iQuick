@@ -52,7 +52,11 @@ swift run
 # 编译发布版本
 swift build -c release
 
-# 可执行文件位于 .build/release/iQuick
+# 创建 macOS app bundle
+./make_app.sh
+
+# App bundle 将生成在 iQuick.app
+# 可以双击运行或使用 open iQuick.app
 ```
 
 ## 使用说明
